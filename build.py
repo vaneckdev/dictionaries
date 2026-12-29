@@ -20,8 +20,12 @@ import xml.etree.ElementTree as ElementTree
 from collections import defaultdict
 from itertools import batched
 from multiprocessing import Pool
+from os.path import commonprefix
 from pathlib import Path
 
+# Raise the number of a language with every release of its package. Apps compare it
+# with versions.json to find out that their package is old.
+VERSIONS = {"cs": 2, "sk": 2, "en": 2}
 MAX_SENSES = 6
 SKIPPED_PARTS = {
     "character", "symbol", "punct", "suffix", "prefix", "infix", "interfix",
@@ -68,6 +72,16 @@ def core_form(form, language):
     return words[0] if len(words) == 1 and is_word(words[0]) else None
 
 
+def respell(word, variant, forms):
+    """Inflect another spelling of a word: "amplión, ampliónech" and "amplion" give "amplionech"."""
+    start = len(commonprefix([word, variant]))
+    end = len(commonprefix([word[start:][::-1], variant[start:][::-1]]))
+    if not end or " " in variant:
+        return []
+    stem, new_stem = word[:len(word) - end], variant[:len(variant) - end]
+    return [new_stem + form[len(stem):] for form in forms if form.startswith(stem)]
+
+
 def parse_line(line, language):
     entry = json.loads(line)
     word, part = entry.get("word"), entry.get("pos")
@@ -96,7 +110,13 @@ def parse_line(line, language):
         if not {"table-tags", "inflection-template", "class", "romanization"}
         & set(form.get("tags", []))
     ]
-    return word, part, glosses, forms, targets
+    respelled = [
+        variant_form
+        for form in entry.get("forms", [])
+        if "alternative" in form.get("tags", [])
+        for variant_form in respell(word, form["form"], forms)
+    ]
+    return word, part, glosses, forms, targets, respelled
 
 
 def parse_lines(job):
@@ -163,7 +183,7 @@ def read_slovak_dump(path):
             for table in re.findall(r"^\{\{[^{}|]+\(sk\)\s*\|([^{}]*)\}\}", body, re.M):
                 for value in re.findall(r"= *([^|\n]+)", table):
                     forms += re.split(r"[,/]", plain_text(value))
-            yield word, part, glosses, [f.strip() for f in forms], targets
+            yield word, part, glosses, [f.strip() for f in forms], targets, []
 
 
 class Dictionary:
@@ -172,24 +192,37 @@ class Dictionary:
         self.senses = defaultdict(list)
         self.gloss_language = {}
         self.links = set()
+        # Used only for forms that no word has as its own.
+        self.fallback_links = set()
 
     def add(self, entries, gloss_language):
         """Add entries; meanings only for words that have none yet."""
         known = {word for word, _ in self.senses}
-        for word, part, glosses, forms, targets in entries:
+        for word, part, glosses, forms, targets, respelled in entries:
             if glosses and word not in known:
                 senses = self.senses[word, part]
                 senses += [g for g in dict.fromkeys(glosses) if g not in senses]
                 self.gloss_language[word, part] = gloss_language
-            is_phrase = core_form(word, self.language) is None
-            for form in [] if is_phrase else forms:
-                core = core_form(form, self.language)
-                # "bůhvíco" lists its pieces "bůh" and "ví" among the forms.
-                is_piece = part in {"pron", "adv", "num"} and form in word
-                if core and core not in TABLE_LABELS and not is_piece:
-                    self.links.add((core.lower(), word, part))
+            if core_form(word, self.language):
+                own_forms = set(self.inflections(word, part, forms))
+                self.links |= {(form, word, part) for form in own_forms}
+                self.fallback_links |= {
+                    (form, target, part) for form in own_forms for target in targets
+                }
+                self.fallback_links |= {
+                    (form, word, part)
+                    for form in self.inflections(word, part, respelled)
+                }
             for target in targets:
                 self.links.add((word.lower(), target, part))
+
+    def inflections(self, word, part, forms):
+        for form in forms:
+            core = core_form(form, self.language)
+            # "bůhvíco" lists its pieces "bůh" and "ví" among the forms.
+            is_piece = part in {"pron", "adv", "num"} and form in word
+            if core and core not in TABLE_LABELS and not is_piece:
+                yield core.lower()
 
     def write(self, path, sources):
         path.unlink(missing_ok=True)
@@ -222,11 +255,15 @@ class Dictionary:
             for key in {word.lower(), (core_form(word, self.language) or word).lower()}:
                 ids[key][number] = part
                 keys[key, number] = len(senses) * 3
-        for form, target, part in self.links:
-            matches = ids.get(target.lower(), {})
-            same_part = [n for n, p in matches.items() if p == part]
-            for number in same_part or matches:
-                keys.setdefault((form, number), len(self.senses[rows[number - 1][1:3]]))
+        for links in self.links, self.fallback_links:
+            known = {form for form, _ in keys} if links is self.fallback_links else set()
+            for form, target, part in links:
+                if form in known:
+                    continue
+                matches = ids.get(target.lower(), {})
+                same_part = [n for n, p in matches.items() if p == part]
+                for number in same_part or matches:
+                    keys.setdefault((form, number), len(self.senses[rows[number - 1][1:3]]))
         database.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?)", rows)
         database.executemany(
             "INSERT INTO forms VALUES (?, ?, ?)",
@@ -235,6 +272,7 @@ class Dictionary:
         database.executemany("INSERT INTO info VALUES (?, ?)", [
             ("language", self.language),
             ("format", "1"),
+            ("version", str(VERSIONS[self.language])),
             ("sources", sources),
             ("license", "CC BY-SA 4.0"),
             ("license_url", "https://creativecommons.org/licenses/by-sa/4.0/"),
@@ -251,8 +289,8 @@ def main():
     if language == "cs":
         dictionary.add(read_extract(sources / "cs.gz", "cs"), "cs")
         only_forms = (
-            (word, part, [], forms, targets)
-            for word, part, _, forms, targets in read_extract(sources / "en-cs.gz", "cs")
+            (word, part, [], forms, targets, respelled)
+            for word, part, _, forms, targets, respelled in read_extract(sources / "en-cs.gz", "cs")
         )
         dictionary.add(only_forms, "en")
         credits = "Wikislovník (cs.wiktionary.org), Wiktionary (en.wiktionary.org)"
@@ -269,6 +307,7 @@ def main():
         credits = "Wiktionary (en.wiktionary.org)"
     output.mkdir(exist_ok=True)
     dictionary.write(output / f"{language}.sqlite", credits)
+    (output / "versions.json").write_text(json.dumps(VERSIONS))
 
 
 if __name__ == "__main__":

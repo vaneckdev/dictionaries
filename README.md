@@ -32,7 +32,7 @@ Monolingual dictionaries for apps, one SQLite file per language, made from
 
 - `entries`: `word`, `part` (of speech), `gloss_language`, `senses` (JSON array, at most 6)
 - `forms`: lower-case `form` → `entry_id`; a higher `rank` is the more likely word
-- `info`: language, format version, sources and licence
+- `info`: language, format, package version, sources and licence
 
 Lookup:
 
@@ -41,6 +41,13 @@ Lookup:
     WHERE form = ? ORDER BY rank DESC, entry_id
 
 When a Czech or Slovak word starting with "ne" is not found, look it up again without "ne".
+
+## Updates
+
+Release `v1` always holds the newest packages of format 1. Its `versions.json` maps each
+language to the version of its package, the same number as `version` in `info` (packages
+without one are version 1). To release a change, raise the number in `VERSIONS` in `build.py`,
+build, replace the packages in the release and `versions.json` last.
 
 ## Licence
 
