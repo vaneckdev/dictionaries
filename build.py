@@ -25,7 +25,7 @@ from pathlib import Path
 
 # Raise the number of a language with every release of its package. Apps compare it
 # with versions.json to find out that their package is old.
-VERSIONS = {"cs": 2, "sk": 2, "en": 2}
+VERSIONS = {"cs": 3, "sk": 2, "en": 2}
 MAX_SENSES = 6
 SKIPPED_PARTS = {
     "character", "symbol", "punct", "suffix", "prefix", "infix", "interfix",
@@ -255,8 +255,13 @@ class Dictionary:
             for key in {word.lower(), (core_form(word, self.language) or word).lower()}:
                 ids[key][number] = part
                 keys[key, number] = len(senses) * 3
+        # Czech words explained only in English step aside for Czech explanations. The
+        # Slovak Wiktionary is too small for that, so there all words count the same.
+        main = {row[0] for row in rows if self.language != "cs" or row[3] == "cs"}
         for links in self.links, self.fallback_links:
-            known = {form for form, _ in keys} if links is self.fallback_links else set()
+            known = set()
+            if links is self.fallback_links:
+                known = {form for form, number in keys if number in main}
             for form, target, part in links:
                 if form in known:
                     continue
@@ -264,6 +269,14 @@ class Dictionary:
                 same_part = [n for n, p in matches.items() if p == part]
                 for number in same_part or matches:
                     keys.setdefault((form, number), len(self.senses[rows[number - 1][1:3]]))
+        explained = {form for form, number in keys if number in main}
+        keys = {
+            (form, number): rank
+            for (form, number), rank in keys.items()
+            if number in main
+            or form not in explained
+            or form == rows[number - 1][1].lower()
+        }
         database.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?)", rows)
         database.executemany(
             "INSERT INTO forms VALUES (?, ?, ?)",
@@ -288,11 +301,7 @@ def main():
     dictionary = Dictionary(language)
     if language == "cs":
         dictionary.add(read_extract(sources / "cs.gz", "cs"), "cs")
-        only_forms = (
-            (word, part, [], forms, targets, respelled)
-            for word, part, _, forms, targets, respelled in read_extract(sources / "en-cs.gz", "cs")
-        )
-        dictionary.add(only_forms, "en")
+        dictionary.add(read_extract(sources / "en-cs.gz", "cs"), "en")
         credits = "Wikislovník (cs.wiktionary.org), Wiktionary (en.wiktionary.org)"
     elif language == "sk":
         dictionary.add(read_slovak_dump(sources / "sk.xml.bz2"), "sk")

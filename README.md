@@ -6,7 +6,7 @@ Monolingual dictionaries for apps, one SQLite file per language, made from
 
 | File | Language | Entries | Explanations |
 | --- | --- | --- | --- |
-| `cs.sqlite.gz` | Czech | 45,863 | Czech |
+| `cs.sqlite.gz` | Czech | 64,801 | Czech, otherwise English |
 | `en.sqlite.gz` | English | 739,438 | English |
 | `sk.sqlite.gz` | Slovak | 15,480 | Slovak, otherwise Czech or English |
 
@@ -55,7 +55,7 @@ The dictionaries contain text from Wiktionary by its contributors, available und
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and are shared under the
 same licence. The text was changed: entries were selected, shortened and converted to SQLite.
 
-- Czech: [cs.wiktionary.org](https://cs.wiktionary.org/), word forms also from
+- Czech: [cs.wiktionary.org](https://cs.wiktionary.org/), word forms and some explanations from
   [en.wiktionary.org](https://en.wiktionary.org/)
 - English: [en.wiktionary.org](https://en.wiktionary.org/)
 - Slovak: [sk.wiktionary.org](https://sk.wiktionary.org/),
